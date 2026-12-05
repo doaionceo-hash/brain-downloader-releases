@@ -56,7 +56,7 @@ jobs:
            threading.Thread(target=server.serve_forever,daemon=True).start()
            root=Path(tmp)
            ctx=pw.chromium.launch_persistent_context(str(root/'profile'),channel='chromium',headless=True,ignore_default_args=['--disable-extensions'],args=[f'--load-extension={app}',f'--disable-extensions-except={app}'])
-           w=ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker');p=ctx.new_page();p.goto(f'http://127.0.0.1:{server.server_port}');p.get_by_text('↓ Tải bằng BRAIN').wait_for(state='attached');p.locator('a').click()
+           w=ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker');p=ctx.new_page();p.goto(f'http://127.0.0.1:{server.server_port}');p.locator('a + span').wait_for(state='attached');p.locator('a').click()
            for _ in range(75):
             q=w.evaluate("async()=> (await chrome.storage.local.get('queue')).queue")
             if q and q[0]['state'] in ['done','error']:break
@@ -65,4 +65,4 @@ jobs:
            assert q and q[0]['kind']=='file' and q[0]['state']=='done' and Path(q[0]['path']).read_bytes()==data
            ctx.close()
           '@ | Set-Content capture.py -Encoding utf8
-          python capture.py
+          python -X utf8 capture.py

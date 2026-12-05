@@ -1,0 +1,56 @@
+name: Fetch Windows BRAIN dependencies
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fetch-windows-dependencies.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dependencies:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download and verify Python
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dependencies/python | Out-Null
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile python.zip
+          if ((Get-FileHash python.zip -Algorithm MD5).Hash -ne 'fe8ef205f2e9c3ba44d0cf9954e1abd3') { throw 'Python checksum mismatch' }
+          Expand-Archive python.zip dependencies/python
+          & ./dependencies/python/python.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Python failed' }
+      - name: Download and verify FFmpeg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dependencies/media | Out-Null
+          $url='https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+          Invoke-WebRequest $url -OutFile ffmpeg.zip
+          $sum=(Invoke-WebRequest "$url.sha256").Content.Trim().Split(' ')[0]
+          if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $sum) { throw 'FFmpeg checksum mismatch' }
+          Expand-Archive ffmpeg.zip ffmpeg
+          $root=Get-ChildItem ffmpeg -Directory | Select-Object -First 1
+          Copy-Item "$($root.FullName)\bin\ffmpeg.exe","$($root.FullName)\bin\ffprobe.exe","$($root.FullName)\LICENSE" dependencies/media
+          & ./dependencies/media/ffmpeg.exe -version
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg failed' }
+          & ./dependencies/media/ffprobe.exe -version
+          if ($LASTEXITCODE -ne 0) { throw 'FFprobe failed' }
+      - name: Download and verify yt-dlp
+        shell: pwsh
+        run: |
+          $release=Invoke-RestMethod 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
+          $binary=$release.assets | Where-Object name -eq 'yt-dlp.exe'
+          $checks=$release.assets | Where-Object name -eq 'SHA2-256SUMS'
+          Invoke-WebRequest $binary.browser_download_url -OutFile dependencies/media/yt-dlp.exe
+          Invoke-WebRequest $checks.browser_download_url -OutFile sums.txt
+          $line=Get-Content sums.txt | Where-Object { $_ -match '\s\*?yt-dlp\.exe$' }
+          $expected=($line -split '\s+')[0]
+          if ((Get-FileHash dependencies/media/yt-dlp.exe -Algorithm SHA256).Hash -ne $expected) { throw 'yt-dlp checksum mismatch' }
+          & ./dependencies/media/yt-dlp.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'yt-dlp failed' }
+      - name: Store verified dependency files
+        uses: actions/upload-artifact@v4
+        with:
+          name: BRAIN-windows-x64-dependencies
+          path: dependencies/
+          retention-days: 7

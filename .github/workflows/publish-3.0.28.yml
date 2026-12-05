@@ -1,0 +1,40 @@
+name: Publish BRAIN Download 3.0.28
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-3.0.28.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-brain
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/63ade6b6c3d224fb1083b7e9adb21124a742b695" --jq .content | base64 -d > BRAIN-Download.zip
+          echo '160735df28b1c16f685971087af7f7065d5a3737ecbdc5f023e520b3e67eeeff  BRAIN-Download.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import json, zipfile
+          with zipfile.ZipFile('BRAIN-Download.zip') as z:
+              assert z.testzip() is None
+              assert len(z.namelist()) == 23
+              assert all(n.startswith('BRAIN-Download/') and '..' not in n for n in z.namelist())
+              m = json.loads(z.read('BRAIN-Download/manifest.json'))
+              assert m['name'] == 'BRAIN Download' and m['version'] == '3.0.28'
+              assert z.read('BRAIN-Download/README.txt') == z.read('BRAIN-Download/reader.md')
+          PY
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$(printf '%s\n' "$latest" v3.0.28 | sort -V | tail -1)" = v3.0.28
+          gh release view v3.0.28 --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create v3.0.28 BRAIN-Download.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'BRAIN Download 3.0.28' --notes 'Chuẩn hóa tên BRAIN Download, gói cài và thư mục giải nén BRAIN-Download. Cài mới độc lập; giữ các tính năng 3.0.27.'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          test "$(jq -r .tag_name latest.json)" = v3.0.28
+          url=$(jq -er '.assets[] | select(.name=="BRAIN-Download.zip" and .digest=="sha256:160735df28b1c16f685971087af7f7065d5a3737ecbdc5f023e520b3e67eeeff") | .browser_download_url' latest.json)
+          curl -fsSL --retry 3 "$url" -o downloaded.zip
+          cmp BRAIN-Download.zip downloaded.zip

@@ -1,0 +1,64 @@
+name: Build and test BRAIN Windows installer
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/build-brain-setup.yml']
+  workflow_dispatch:
+    inputs:
+      dependency_run:
+        description: Successful Fetch Windows BRAIN dependencies run ID
+        required: true
+        default: '47566795211'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BRAIN-windows-x64-dependencies
+          run-id: ${{ inputs.dependency_run || '47566795211' }}
+          github-token: ${{ github.token }}
+          path: stage/runtime
+      - name: Verify and stage BRAIN 3.3.2
+        shell: pwsh
+        run: |
+          $blob = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/blobs/25687693fb889b692732e80ea82b2e0b4f55dd07"
+          [IO.File]::WriteAllBytes("$PWD/release.zip", [Convert]::FromBase64String($blob.content))
+          if ((Get-FileHash release.zip).Hash -ne '8f5c7b2584f6cd557dd9c6726a383a5633755546ac41a48b349915c25a892709') { throw 'Release checksum mismatch' }
+          Expand-Archive release.zip stage -Force
+          python windows/prepare.py
+          if ($LASTEXITCODE) { throw 'Staging failed' }
+      - name: Compile native host launcher
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /O2 /MT windows\host.c /Fe:stage\brain-host.exe
+      - name: Compile BRAIN-Setup.exe
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) { choco install innosetup -y --no-progress }
+          & $compiler windows/brain.iss
+          if ($LASTEXITCODE) { throw 'ISCC failed' }
+      - name: Install, exercise and remove on Windows
+        shell: pwsh
+        run: |
+          $target = "$env:LOCALAPPDATA\Programs\BRAIN Download"
+          $proc = Start-Process output/BRAIN-Setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($proc.ExitCode) { throw "Install failed $($proc.ExitCode)" }
+          & "$target\runtime\python\python.exe" -B windows/smoke.py
+          if ($LASTEXITCODE) { throw 'Installed host test failed' }
+          $proc = Start-Process "$target\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($proc.ExitCode -or (Test-Path "$target\brain-host.exe") -or (Test-Path 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.brain.video')) { throw 'Uninstall failed' }
+          (Get-FileHash output/BRAIN-Setup.exe).Hash | Set-Content output/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BRAIN-Setup-windows-x64
+          path: output/
+          if-no-files-found: error
+          retention-days: 7

@@ -15,6 +15,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/BRAIN.zip?ref=$GITHUB_SHA" > BRAIN.zip
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/fe22398e21872bd16b13a30f179e454c8a5c518c" --jq .content | base64 -d > BRAIN.zip
           echo '74459e014e05deed0a67af443b5b6588434f42e4d30eaac120d9c9db8122cd1b  BRAIN.zip' | sha256sum -c -
           gh release create v3.0.6 BRAIN.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'BRAIN Downloader 3.0.6' --notes 'Kênh cập nhật cho BRAIN trên Windows. Giữ giao diện 3.0.5.'
+          curl -fsSL --retry 3 "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          url=$(jq -er '.assets[] | select(.name=="BRAIN.zip") | .browser_download_url' latest.json)
+          test "$(jq -r .tag_name latest.json)" = v3.0.6
+          test "$(jq -r '.assets[0].digest' latest.json)" = sha256:74459e014e05deed0a67af443b5b6588434f42e4d30eaac120d9c9db8122cd1b
+          curl -fsSL --retry 3 "$url" -o downloaded.zip
+          cmp BRAIN.zip downloaded.zip

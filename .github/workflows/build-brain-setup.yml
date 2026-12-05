@@ -24,12 +24,12 @@ jobs:
           run-id: ${{ inputs.dependency_run || '47566795211' }}
           github-token: ${{ github.token }}
           path: stage/runtime
-      - name: Verify and stage BRAIN 3.3.2
+      - name: Verify and stage BRAIN 3.3.3
         shell: pwsh
         run: |
-          $blob = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/blobs/25687693fb889b692732e80ea82b2e0b4f55dd07"
+          $blob = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/blobs/084d9d876546b117bf5478a01d11693fe3cb13e7"
           [IO.File]::WriteAllBytes("$PWD/release.zip", [Convert]::FromBase64String($blob.content))
-          if ((Get-FileHash release.zip).Hash -ne '8f5c7b2584f6cd557dd9c6726a383a5633755546ac41a48b349915c25a892709') { throw 'Release checksum mismatch' }
+          if ((Get-FileHash release.zip).Hash -ne '02a67f3263ac8158fde29e27fb56f1d2e3c2feb441023e6a7f9cebefbad77324') { throw 'Release checksum mismatch' }
           Expand-Archive release.zip stage -Force
           python windows/prepare.py
           if ($LASTEXITCODE) { throw 'Staging failed' }

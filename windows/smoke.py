@@ -30,7 +30,7 @@ def send(job, env):
 
 with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, USERPROFILE=tmp, HOME=tmp, PATH=os.path.join(os.environ["SystemRoot"],"System32"))
-    assert send({"action":"ping"},env) == {"ok":True,"version":"3.3.2"}
+    assert send({"action":"ping"},env) == {"ok":True,"version":"3.3.3"}
     os.chdir(tmp)
     sample = Path("fixture.bin")
     sample.write_bytes(bytes(range(256)) * 4096)

@@ -1,7 +1,7 @@
 [Setup]
 AppId=BrainDownload.Windows.x64
 AppName=BRAIN Download
-AppVersion=3.3.2
+AppVersion=3.3.3
 DefaultDirName={localappdata}\Programs\BRAIN Download
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible

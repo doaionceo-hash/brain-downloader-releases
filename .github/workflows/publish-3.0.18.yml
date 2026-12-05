@@ -1,0 +1,26 @@
+name: Publish BRAIN 3.0.18
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-3.0.18.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/ef7179445e1022cca8abe3b4bd084a0b95b43e54" --jq .content | base64 -d > BRAIN.zip
+          echo '2effddd75def479eabe19324fa2754d90cb1fa986b1da3a53d3e7d06d0c87bf2  BRAIN.zip' | sha256sum -c -
+          gh release view v3.0.18 --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create v3.0.18 BRAIN.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'BRAIN Downloader 3.0.18' --notes 'Kênh cập nhật cho BRAIN trên Windows. Hiện chi tiết khi có số liệu từng đoạn. Bổ sung kết nối Cốc Cốc và các trình duyệt Chromium, tạo gói thử nghiệm Firefox trên Windows.'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          url=$(jq -er '.assets[] | select(.name=="BRAIN.zip") | .browser_download_url' latest.json)
+          test "$(jq -r .tag_name latest.json)" = v3.0.18
+          test "$(jq -r '.assets[0].digest' latest.json)" = sha256:2effddd75def479eabe19324fa2754d90cb1fa986b1da3a53d3e7d06d0c87bf2
+          curl -fsSL --retry 3 "$url" -o downloaded.zip
+          cmp BRAIN.zip downloaded.zip

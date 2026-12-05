@@ -1,0 +1,60 @@
+name: Publish verified BRAIN package
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version in manifest.json, for example 3.0.27'
+        required: true
+      sha256:
+        description: 'SHA-256 from the verified private build'
+        required: true
+      notes:
+        description: 'Public release notes'
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: publish-brain
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate archive and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          DIGEST: ${{ inputs.sha256 }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, zipfile
+          def version(s):
+              if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', s):
+                  raise ValueError('Invalid version')
+              return tuple(map(int, s.split('.')))
+          prev = json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'latest.json').read_bytes())
+          v = os.environ['VERSION']
+          if version(v) <= version(prev['tag_name'].removeprefix('v')):
+              raise ValueError('Version must increase')
+          data = pathlib.Path('BRAIN.zip').read_bytes()
+          if hashlib.sha256(data).hexdigest() != os.environ['DIGEST']:
+              raise ValueError('Unexpected SHA-256')
+          with zipfile.ZipFile('BRAIN.zip') as z:
+              prefix = 'brain_video_downloader/'
+              allowed = 'Cai-Bo-Tai.cmd HUONG-DAN.txt README.txt Tai-HLS.cmd Tai-Nhanh-1-Video.cmd background.js batch.js brain-job-example.json core.js hls.py host.py icon.png install_host.py popup.css popup.html popup.js reader.md scan.js segmented.py stream.py updater.py updates.js manifest.json'.split()
+              if sorted(z.namelist()) != sorted(prefix+n for n in allowed) or any(i.file_size > 1048576 for i in z.infolist()):
+                  raise ValueError('Unexpected package layout')
+              if z.testzip() or z.read(prefix+'reader.md') != z.read(prefix+'README.txt'):
+                  raise ValueError('Archive integrity or public documentation check failed')
+              if json.loads(z.read(prefix+'manifest.json'))['version'] != v:
+                  raise ValueError('Manifest version mismatch')
+          PY
+          gh release create "v$VERSION" BRAIN.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "BRAIN Download $VERSION" --notes "$NOTES"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" | jq -e --arg d "sha256:$DIGEST" '.assets | any(.name=="BRAIN.zip" and .digest==$d)'

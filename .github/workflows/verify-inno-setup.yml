@@ -1,0 +1,48 @@
+name: Verify Inno Setup toolchain
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-inno-setup.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install or locate Inno Setup
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          if (!(Test-Path $compiler)) { throw 'Compiler missing' }
+          (Get-Item $compiler).VersionInfo.ProductVersion
+          "INNO_COMPILER=$compiler" >> $env:GITHUB_ENV
+      - name: Compile and test harmless installer
+        shell: pwsh
+        run: |
+          'BRAIN packaging smoke test' | Set-Content payload.txt
+          @'
+          [Setup]
+          AppName=BRAIN Toolchain Test
+          AppVersion=1.0
+          DefaultDirName={localappdata}\BRAIN-Toolchain-Test
+          PrivilegesRequired=lowest
+          OutputDir=output
+          OutputBaseFilename=BRAIN-Toolchain-Test
+          Uninstallable=no
+          [Files]
+          Source: "payload.txt"; DestDir: "{app}"
+          '@ | Set-Content test.iss
+          & $env:INNO_COMPILER test.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+          $setup = Join-Path $PWD 'output\BRAIN-Toolchain-Test.exe'
+          if (!(Test-Path $setup)) { throw 'Installer missing' }
+          $proc = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw 'Installation failed' }
+          if ((Get-Content "$env:LOCALAPPDATA\BRAIN-Toolchain-Test\payload.txt") -ne 'BRAIN packaging smoke test') { throw 'Payload mismatch' }
+          Get-FileHash $setup -Algorithm SHA256

@@ -1,0 +1,26 @@
+name: Publish BRAIN 3.0.9
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-3.0.9.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/6d1b7b6893b65cff7a7def8f2373335b1d574e49" --jq .content | base64 -d > BRAIN.zip
+          echo 'cbe2fc47564406553625513c40d508f14910145ceb5910c797f26140d351e313  BRAIN.zip' | sha256sum -c -
+          gh release view v3.0.9 --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create v3.0.9 BRAIN.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'BRAIN Downloader 3.0.9' --notes 'Kênh cập nhật cho BRAIN trên Windows. Sửa nhận diện giới hạn tải trên trang xem YouTube.'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          url=$(jq -er '.assets[] | select(.name=="BRAIN.zip") | .browser_download_url' latest.json)
+          test "$(jq -r .tag_name latest.json)" = v3.0.9
+          test "$(jq -r '.assets[0].digest' latest.json)" = sha256:cbe2fc47564406553625513c40d508f14910145ceb5910c797f26140d351e313
+          curl -fsSL --retry 3 "$url" -o downloaded.zip
+          cmp BRAIN.zip downloaded.zip

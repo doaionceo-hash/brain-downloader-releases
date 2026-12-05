@@ -1,0 +1,68 @@
+name: Exercise automatic BRAIN download in Chromium
+on:
+  push:
+    paths: ['.github/workflows/test-browser-capture.yml']
+  workflow_dispatch:
+    inputs:
+      installer_run:
+        description: Successful installer build run ID
+        required: true
+        default: '47568624937'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  browser:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BRAIN-Setup-windows-x64
+          path: installer
+          run-id: ${{ inputs.installer_run || '47568624937' }}
+          github-token: ${{ github.token }}
+      - name: Install BRAIN and launch test Chromium
+        shell: pwsh
+        run: |
+          $p = Start-Process installer/BRAIN-Setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw 'Install failed' }
+          python -m pip install playwright==1.55.0
+          if ($LASTEXITCODE) { throw 'Playwright failed' }
+          python -m playwright install chromium
+          if ($LASTEXITCODE) { throw 'Chromium failed' }
+          @'
+          import os, tempfile, json, base64,hashlib,time,threading,sys, re
+          from pathlib import Path
+          from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
+          from playwright.sync_api import sync_playwright
+          app=Path(os.environ['LOCALAPPDATA'])/'Programs/BRAIN Download/BRAIN-Download'
+          key=hashlib.sha256(base64.b64decode(json.loads((app/'manifest.json').read_bytes())['key'])).hexdigest()[:32]
+          eid=''.join(chr(97+int(i,16)) for i in key)
+          data=b'Brain123'*1024*1024
+          class Fixture(BaseHTTPRequestHandler):
+           def do_GET(self):
+            if self.path=='/':
+             self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(b'<a download href="/sample.zip">Download</a>');return
+            r=self.headers.get('Range'); m=re.match(r'bytes=(\d+)-(\d*)',r or '');a=int(m[1]) if m else 0;b=int(m[2]) if m and m[2] else len(data)-1
+            self.send_response(206 if r else 200);self.send_header('Content-Type','application/zip');self.send_header('Content-Disposition','attachment; filename=sample.zip');self.send_header('Content-Length',str(b-a+1));self.send_header('Accept-Ranges','bytes')
+            if r:self.send_header('Content-Range',f'bytes {a}-{b}/{len(data)}')
+            self.end_headers()
+            try:
+             for i in range(a,b+1,65536):
+              self.wfile.write(data[i:min(i+65536,b+1)]);time.sleep(.02)
+            except OSError:pass
+          with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Fixture) as server,sync_playwright() as pw:
+           threading.Thread(target=server.serve_forever,daemon=True).start()
+           root=Path(tmp)
+           ctx=pw.chromium.launch_persistent_context(str(root/'profile'),channel='chromium',headless=True,ignore_default_args=['--disable-extensions'],args=[f'--load-extension={app}',f'--disable-extensions-except={app}'])
+           w=ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker');p=ctx.new_page();p.goto(f'http://127.0.0.1:{server.server_port}');p.get_by_text('↓ Tải bằng BRAIN').wait_for(state='attached');p.locator('a').click()
+           for _ in range(75):
+            q=w.evaluate("async()=> (await chrome.storage.local.get('queue')).queue")
+            if q and q[0]['state'] in ['done','error']:break
+            p.wait_for_timeout(200)
+           print(q,flush=True)
+           assert q and q[0]['kind']=='file' and q[0]['state']=='done' and Path(q[0]['path']).read_bytes()==data
+           ctx.close()
+          '@ | Set-Content capture.py -Encoding utf8
+          python capture.py

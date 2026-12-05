@@ -1,0 +1,61 @@
+name: Publish tested BRAIN 3.3.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-brain-333.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tested builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 47568624937 47568883182; do
+            test "$(gh run view "$id" --json conclusion --jq .conclusion)" = success
+          done
+          mkdir dist
+          cp build-inputs/BRAIN-3.3.3.zip dist/BRAIN-Download.zip
+          echo '02a67f3263ac8158fde29e27fb56f1d2e3c2feb441023e6a7f9cebefbad77324  dist/BRAIN-Download.zip' | sha256sum -c -
+      - uses: actions/download-artifact@v4
+        with:
+          name: BRAIN-Setup-windows-x64
+          run-id: '47568624937'
+          github-token: ${{ github.token }}
+          path: setup
+      - name: Verify installer and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected="$(tr -d '\r\n ' < setup/SHA256.txt | tr '[:upper:]' '[:lower:]')"
+          test "${#expected}" = 64
+          echo "$expected  setup/BRAIN-Setup.exe" | sha256sum -c -
+          cp setup/BRAIN-Setup.exe dist/
+          cd dist
+          sha256sum BRAIN-Download.zip BRAIN-Setup.exe > SHA256SUMS.txt
+          cd ..
+          cat > notes.md <<'EOF'
+          BRAIN 3.3.3 — tự động nhận lượt tải từ trình duyệt.
+
+          - Extension đang sử dụng: mở Phiên bản & cập nhật, chọn Cập nhật ngay.
+          - Người dùng mới: chạy BRAIN-Setup.exe, sau đó thêm Extension từ thư mục BRAIN-Download.
+          - Tích hợp Python, FFmpeg, FFprobe và yt-dlp trong bộ cài Windows x64.
+          - Tự tiếp quản tệp trực tiếp được nhận diện, giữ lượt tải gốc khi bộ tải riêng gặp lỗi.
+          - Kiểm thử cài đặt, gỡ cài đặt và tải tệp trên Chromium/Windows thành công.
+          - Gói Extension giữ các thư viện đã cài. Nếu cần nâng cấp thư viện tích hợp, dùng bộ cài mới tương ứng.
+
+          Thành phần bên thứ ba và mã nguồn upstream: [Python](https://www.python.org/downloads/source/), [FFmpeg](https://ffmpeg.org/download.html), [Gyan Windows builds](https://www.gyan.dev/ffmpeg/builds/), [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+          EOF
+          if gh release view v3.3.3 >/dev/null 2>&1; then
+            echo 'Release already exists; verify assets before making any changes.'
+            exit 1
+          fi
+          gh release create v3.3.3 dist/BRAIN-Download.zip dist/BRAIN-Setup.exe dist/SHA256SUMS.txt --target 367eb7769d2afcc344e6bb9b791b971bb145dbe9 --title 'BRAIN Download 3.3.3' --notes-file notes.md --latest

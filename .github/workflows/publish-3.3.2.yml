@@ -1,0 +1,219 @@
+name: Publish BRAIN Download 3.3.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-3.3.2.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-brain
+  cancel-in-progress: false
+jobs:
+  windows-test:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - name: Exercise native cancellation and resume
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/25687693fb889b692732e80ea82b2e0b4f55dd07" --jq .content | base64 -d > BRAIN-Download.zip
+          echo '8f5c7b2584f6cd557dd9c6726a383a5633755546ac41a48b349915c25a892709  BRAIN-Download.zip' | sha256sum -c -
+          python -m zipfile -e BRAIN-Download.zip .
+          cat > verify.py <<'PY'
+          """Exercise the native protocol against an HTTP/1.1 range origin."""
+          from pathlib import Path
+          from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+          import base64,hashlib,json,os,re,struct,subprocess,sys,tempfile,threading,time,uuid
+          root=Path(__file__).resolve().parent/'BRAIN-Download'
+          data=bytes(range(256))*131072
+          digest=base64.b64encode(hashlib.sha256(data).digest()).decode()
+          requests=[]
+          class Server(BaseHTTPRequestHandler):
+              protocol_version='HTTP/1.1'
+              def log_message(self,*args):pass
+              def do_GET(self):
+                  r=self.headers.get('Range')
+                  a,b=map(int,re.fullmatch(r'bytes=(\d+)-(\d+)',r).groups()) if r else (0,len(data)-1)
+                  requests.append((a,b,self.client_address))
+                  self.send_response(206 if r else 200)
+                  self.send_header('Content-Length',str(b-a+1))
+                  self.send_header('ETag','"stable"')
+                  self.send_header('Repr-Digest','sha-256=:'+digest+':')
+                  if r:self.send_header('Content-Range',f'bytes {a}-{b}/{len(data)}')
+                  self.end_headers()
+                  try:
+                      for i in range(a,b+1,65536):
+                          self.wfile.write(data[i:min(i+65536,b+1)])
+                          if b>a:time.sleep(.008)
+                  except OSError:pass
+          
+          def packet(m):
+              raw=json.dumps(m).encode()
+              return struct.pack('=I',len(raw))+raw
+          
+          def run(m):
+              p=subprocess.Popen([sys.executable,'-B',str(root/'host.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env=env)
+              p.stdin.write(packet(m));p.stdin.close()
+              return p
+          
+          def finish(p):
+              while True:
+                  header=p.stdout.read(4)
+                  assert len(header)==4
+                  m=json.loads(p.stdout.read(struct.unpack('=I',header)[0]))
+                  if 'event' not in m:
+                      assert p.wait(timeout=10)==0
+                      return m
+          
+          def control(job,mode):
+              return finish(run(dict(action='transferControl',jobId=job['jobId'],attempt=job['attempt'],control=mode)))
+          
+          with ThreadingHTTPServer(('127.0.0.1',0),Server) as server,tempfile.TemporaryDirectory() as tmp:
+              env=dict(os.environ,HOME=tmp,USERPROFILE=tmp,NO_PROXY='127.0.0.1',no_proxy='127.0.0.1')
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+              base=Path(tmp)/'Downloads'/'BRAIN'
+              j=dict(url=f'http://127.0.0.1:{server.server_port}/test.img',kind='file',allowed=True,jobId=str(uuid.uuid4()),attempt=str(uuid.uuid4()))
+              folder=base/'.partial'/j['jobId']
+              p=run(j)
+              deadline=time.monotonic()+30
+              while not (folder/'ranges.json').exists():
+                  assert time.monotonic()<deadline and p.poll() is None,'missing checkpoint'
+                  time.sleep(.04)
+              assert control(j,'paused')['ok']
+              assert finish(p)['stopped']=='paused'
+              offsets=json.loads((folder/'ranges.json').read_bytes())['saved']
+              assert sum(offsets)>0
+              requests.clear();j['attempt']=str(uuid.uuid4())
+              dest=Path(finish(run(j))['path'])
+              assert dest.read_bytes()==data and not folder.exists()
+              for start,end,client in requests:
+                  if end>start:
+                      i=next(i for i in range(len(offsets)) if start<len(data)*(i+1)//len(offsets))
+                      assert start>=len(data)*i//len(offsets)+offsets[i]
+              print('PASS paused, resumed saved ranges, SHA-256 matched')
+              j.update(jobId=str(uuid.uuid4()),attempt=str(uuid.uuid4()))
+              p=run(j);time.sleep(.65)
+              assert control(j,'canceled')['ok']
+              assert finish(p)['stopped']=='canceled'
+              assert not (base/'.partial'/j['jobId']).exists() and dest.read_bytes()==data
+              print('PASS canceled active download, discarded partial only, kept completed file')
+              server.shutdown()
+          PY
+          python verify.py
+          cat > split.py <<'PY'
+          """Exercise the native protocol against an HTTP/1.1 range origin."""
+          from pathlib import Path
+          from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+          import base64,hashlib,json,os,re,struct,subprocess,sys,tempfile,threading,time,uuid
+          root=Path(__file__).resolve().parent/'BRAIN-Download'
+          data=os.urandom(80*1024*1024)
+          digest=base64.b64encode(hashlib.sha256(data).digest()).decode()
+          requests=[]
+          class Server(BaseHTTPRequestHandler):
+              protocol_version='HTTP/1.1'
+              def log_message(self,*args):pass
+              def do_GET(self):
+                  r=self.headers.get('Range')
+                  a,b=map(int,re.fullmatch(r'bytes=(\d+)-(\d+)',r).groups()) if r else (0,len(data)-1)
+                  requests.append((a,b,self.client_address))
+                  self.send_response(206 if r else 200)
+                  self.send_header('Content-Length',str(b-a+1))
+                  self.send_header('ETag','"stable"')
+                  self.send_header('Repr-Digest','sha-256=:'+digest+':')
+                  if r:self.send_header('Content-Range',f'bytes {a}-{b}/{len(data)}')
+                  self.end_headers()
+                  try:
+                      for i in range(a,b+1,65536):
+                          self.wfile.write(data[i:min(i+65536,b+1)])
+                          if b>a:time.sleep(.06 if a<len(data)//16 else .001)
+                  except OSError:pass
+          
+          def packet(m):
+              raw=json.dumps(m).encode()
+              return struct.pack('=I',len(raw))+raw
+          
+          def run(m):
+              p=subprocess.Popen([sys.executable,'-B',str(root/'host.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env=env)
+              p.stdin.write(packet(m));p.stdin.close()
+              return p
+          
+          def finish(p):
+              while True:
+                  header=p.stdout.read(4)
+                  assert len(header)==4
+                  m=json.loads(p.stdout.read(struct.unpack('=I',header)[0]))
+                  if 'event' not in m:
+                      assert p.wait(timeout=10)==0
+                      return m
+          
+          def control(job,mode):
+              return finish(run(dict(action='transferControl',jobId=job['jobId'],attempt=job['attempt'],control=mode)))
+          
+          with ThreadingHTTPServer(('127.0.0.1',0),Server) as server,tempfile.TemporaryDirectory() as tmp:
+              env=dict(os.environ,HOME=tmp,USERPROFILE=tmp,NO_PROXY='127.0.0.1',no_proxy='127.0.0.1')
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+              base=Path(tmp)/'Downloads'/'BRAIN'
+              j=dict(url=f'http://127.0.0.1:{server.server_port}/test.img',kind='file',allowed=True,connectionLimit=16,jobId=str(uuid.uuid4()),attempt=str(uuid.uuid4()))
+              folder=base/'.partial'/j['jobId']
+              p=run(j)
+              deadline=time.monotonic()+30
+              while not (folder/'ranges.json').exists() or len(json.loads((folder/'ranges.json').read_bytes())['regions'])==16:
+                  assert time.monotonic()<deadline and p.poll() is None,'missing checkpoint'
+                  time.sleep(.04)
+              assert control(j,'paused')['ok']
+              assert finish(p)['stopped']=='paused'
+              record=json.loads((folder/'ranges.json').read_bytes());offsets=record['saved'];regions=record['regions']
+              assert sum(offsets)>0
+              requests.clear();j['attempt']=str(uuid.uuid4())
+              dest=Path(finish(run(j))['path'])
+              assert dest.read_bytes()==data and not folder.exists()
+              for start,end,client in requests:
+                  if end>start:
+                      i=next(i for i,(a,b) in enumerate(regions) if a<=start<b)
+                      assert start>=regions[i][0]+offsets[i]
+              print('PASS paused, resumed saved ranges, SHA-256 matched')
+              j.update(jobId=str(uuid.uuid4()),attempt=str(uuid.uuid4()))
+              p=run(j);time.sleep(.65)
+              assert control(j,'canceled')['ok']
+              assert finish(p)['stopped']=='canceled'
+              assert not (base/'.partial'/j['jobId']).exists() and dest.read_bytes()==data
+              print('PASS canceled active download, discarded partial only, kept completed file')
+              server.shutdown()
+          PY
+          python split.py
+  release:
+    needs: windows-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/25687693fb889b692732e80ea82b2e0b4f55dd07" --jq .content | base64 -d > BRAIN-Download.zip
+          echo '8f5c7b2584f6cd557dd9c6726a383a5633755546ac41a48b349915c25a892709  BRAIN-Download.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import json, zipfile
+          with zipfile.ZipFile('BRAIN-Download.zip') as z:
+              assert z.testzip() is None
+              assert len(z.namelist()) == 23
+              assert all(n.startswith('BRAIN-Download/') and '..' not in n for n in z.namelist())
+              m = json.loads(z.read('BRAIN-Download/manifest.json'))
+              assert m['name'] == 'BRAIN Download' and m['version'] == '3.3.2'
+              assert z.read('BRAIN-Download/README.txt') == z.read('BRAIN-Download/reader.md')
+          PY
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$(printf '%s\n' "$latest" v3.3.2 | sort -V | tail -1)" = v3.3.2
+          gh release view v3.3.2 --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create v3.3.2 BRAIN-Download.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'BRAIN Download 3.3.2' --notes 'Sửa tải bằng chuột phải trên trang dùng liên kết trung gian, kể cả thẻ mở trước khi cập nhật. Hiện phản hồi ngay trên trang khi nhận lệnh hoặc gặp lỗi.'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          test "$(jq -r .tag_name latest.json)" = v3.3.2
+          url=$(jq -er '.assets[] | select(.name=="BRAIN-Download.zip" and .digest=="sha256:8f5c7b2584f6cd557dd9c6726a383a5633755546ac41a48b349915c25a892709") | .browser_download_url' latest.json)
+          curl -fsSL --retry 3 "$url" -o downloaded.zip
+          cmp BRAIN-Download.zip downloaded.zip

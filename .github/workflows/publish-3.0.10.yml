@@ -1,0 +1,26 @@
+name: Publish BRAIN 3.0.10
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-3.0.10.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/ea1f909dbab60f50c3f90dc44f018070ecc93456" --jq .content | base64 -d > BRAIN.zip
+          echo '0d87cc506e0c353594d5d1418e0952074e2bf00963e73ab4258c7d481719a7fe  BRAIN.zip' | sha256sum -c -
+          gh release view v3.0.10 --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create v3.0.10 BRAIN.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'BRAIN Downloader 3.0.10' --notes 'Kênh cập nhật cho BRAIN trên Windows. Tự chọn độ phân giải tải được cho YouTube và Reel.'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          url=$(jq -er '.assets[] | select(.name=="BRAIN.zip") | .browser_download_url' latest.json)
+          test "$(jq -r .tag_name latest.json)" = v3.0.10
+          test "$(jq -r '.assets[0].digest' latest.json)" = sha256:0d87cc506e0c353594d5d1418e0952074e2bf00963e73ab4258c7d481719a7fe
+          curl -fsSL --retry 3 "$url" -o downloaded.zip
+          cmp BRAIN.zip downloaded.zip

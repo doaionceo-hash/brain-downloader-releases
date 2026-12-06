@@ -1,0 +1,129 @@
+name: Build, verify and publish BRAIN 3.3.7
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-brain-337.yml']
+permissions:
+  contents: read
+concurrency:
+  group: publish-brain
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify input binaries and rebuild with the verified Windows runtime
+        shell: pwsh
+        run: |
+          $input = 'build-inputs/3.3.7'
+          if ((Get-FileHash "$input/BRAIN-Download.zip").Hash -ne '52dae22a610c6c08c385b66385cb85bad8113adab6da76f68a7461a362dc044c') { throw 'Unexpected extension package' }
+          if ((Get-FileHash "$input/BRAIN Download.exe").Hash -ne '3a76c965f88eba12dbcb9b1f88f3a92b012a0d178c56a0f8b885fa9a460b98f8') { throw 'Unexpected management application' }
+          $url = 'https://github.com/doaionceo-hash/brain-downloader-releases/releases/download/v3.3.3/BRAIN-Setup.exe'
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP/setup.exe"
+          if ((Get-FileHash "$env:RUNNER_TEMP/setup.exe").Hash -ne 'c2d556e6e057b4b5ecc902ab54ff4035c310b2ff2e9f0a4cc1a4bff17e4eaa3b') { throw 'Wrong runtime source' }
+          $p = Start-Process "$env:RUNNER_TEMP/setup.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+          if ($p.ExitCode) { throw 'Previous installation failed' }
+          $root = "$env:LOCALAPPDATA/Programs/BRAIN Download"
+          Expand-Archive "$input/BRAIN-Download.zip" stage
+          Copy-Item "$root/runtime" stage/runtime -Recurse
+          Copy-Item "$root/brain-host.exe" stage/
+          Copy-Item "$input/BRAIN Download.exe" stage/
+          Copy-Item "$input/brain.iss" windows/brain-337.iss
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path $compiler)) { choco install innosetup -y --no-progress }
+          & $compiler windows/brain-337.iss
+          if ($LASTEXITCODE) { throw 'Installer build failed' }
+          $setup = 'output/BRAIN-Setup-3.3.7-x64.exe'
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw 'Installer upgrade failed' }
+          $manager = Start-Process "$root/BRAIN Download.exe" '--self-test' -Wait -PassThru
+          if ($manager.ExitCode) { throw 'Manager startup failed' }
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($folder in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))) {
+            $link = Join-Path $folder 'BRAIN Download.lnk'
+            if (!(Test-Path $link) -or $shell.CreateShortcut($link).TargetPath -ne [IO.Path]::GetFullPath("$root/BRAIN Download.exe")) { throw 'Invalid shortcut' }
+          }
+          $info = (Get-Item $setup).VersionInfo
+          if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne '3.3.7' -or "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart)" -ne '3.3.7') { throw 'Version metadata mismatch' }
+          $base = (Resolve-Path stage).Path
+          foreach ($f in Get-ChildItem stage -Recurse -File) {
+            $relative = $f.FullName.Substring($base.Length+1)
+            $installed = Join-Path $root $relative
+            if (!(Test-Path $installed) -or (Get-FileHash $f.FullName).Hash -ne (Get-FileHash $installed).Hash) { throw "Installed content mismatch: $relative" }
+          }
+          $installedCount = @(Get-ChildItem $root -Recurse -File -Force).Count
+          if ($installedCount -ne 81) { throw "Unexpected installed count: $installedCount" }
+          Write-Host "PASS 81 installed files, byte-identical staged files, version and shortcuts"
+          (Get-Content windows/smoke.py -Raw).Replace('3.3.3','3.3.7') | Set-Content smoke-337.py -Encoding utf8
+          & "$root/runtime/python/python.exe" -B smoke-337.py
+          if ($LASTEXITCODE) { throw 'Native smoke test failed' }
+      - run: python -m pip install playwright==1.55.0
+      - run: python -m playwright install chromium
+      - run: python -B build-inputs/3.3.7/capture.py
+      - name: Test on Microsoft Edge
+        run: python -B build-inputs/3.3.7/capture.py
+        env:
+          BRAIN_BROWSER: msedge
+      - name: Prepare verified release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory release | Out-Null
+          Copy-Item build-inputs/3.3.7/BRAIN-Download.zip release/
+          Copy-Item output/BRAIN-Setup-3.3.7-x64.exe release/
+          Copy-Item output/BRAIN-Setup-3.3.7-x64.exe release/BRAIN-Setup.exe
+          Get-ChildItem release -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName).Hash.ToLower())  $($_.Name)"
+          } | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Official-BRAIN-3.3.7
+          path: release/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Official-BRAIN-3.3.7
+          path: release
+      - name: Publish only verified complete assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd release
+          sed -i 's/\r$//' SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cmp BRAIN-Setup.exe BRAIN-Setup-3.3.7-x64.exe
+          test "$(sha256sum BRAIN-Download.zip | cut -d' ' -f1)" = '52dae22a610c6c08c385b66385cb85bad8113adab6da76f68a7461a362dc044c'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.3.3
+          cat > ../notes.md <<'EOF'
+          ## BRAIN Download 3.3.7 — kênh chính thức
+          - Tiện ích đã cài: mở Phiên bản & cập nhật, bấm Cập nhật ngay.
+          - Lần đầu có ứng dụng Desktop, dùng BRAIN-Setup-3.3.7-x64.exe. BRAIN-Setup.exe là tên tương thích của cùng bộ cài.
+          - Quản lý kết nối trình duyệt, Shortcut Desktop và Start Menu, kiểm tra lệch phiên bản.
+          - Chỉ bàn giao lượt tải sau khi bộ tải Windows phản hồi; hiển thị trạng thái BRAIN tiếp quản, giữ cảnh báo trình duyệt, khôi phục khi bàn giao thất bại đã được xác nhận.
+          - Kiểm thử cài đè, 81 tệp cài đặt, tải dữ liệu và kết nối trên Windows với Microsoft Edge và Chromium.
+          - Bản phân phối GitHub; tiện ích chưa được đưa lên cửa hàng. Khi tiện ích được nạp từ thư mục khác, cần đồng bộ lại với thư mục bộ cài.
+
+          Gói ZIP cập nhật tiện ích không thay thế ứng dụng Desktop. Kiểm tra SHA-256 trong SHA256SUMS.txt.
+          Thành phần upstream: Python, FFmpeg, FFprobe và yt-dlp; xem giấy phép kèm bộ cài.
+          EOF
+          gh release create v3.3.7 BRAIN-Download.zip BRAIN-Setup-3.3.7-x64.exe BRAIN-Setup.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'BRAIN Download 3.3.7' --notes-file ../notes.md
+          gh release view v3.3.7 --repo "$GITHUB_REPOSITORY" --json assets > ../assets.json
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          assets={a['name']:a for a in json.loads(pathlib.Path('../assets.json').read_bytes())['assets']}
+          expected={'BRAIN-Download.zip','BRAIN-Setup-3.3.7-x64.exe','BRAIN-Setup.exe','SHA256SUMS.txt'}
+          assert set(assets)==expected
+          for name in expected:
+              data=pathlib.Path(name).read_bytes()
+              assert assets[name]['size']==len(data),name
+          PY
+          gh release edit v3.3.7 --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v3.3.7" and (.draft|not) and (.prerelease|not) and (.assets|length==4)'

@@ -32,6 +32,7 @@ jobs:
           NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
+          cp archive/3.0.27/BRAIN.zip BRAIN.zip
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
           python3 - <<'PY'
           import hashlib, json, os, pathlib, re, zipfile
